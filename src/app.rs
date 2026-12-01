@@ -142,6 +142,10 @@ pub struct App {
     pub size: (u16, u16),
     pub layout: Layout,
     dragging: bool,
+    /// Mouse selection in progress (FR: copy text out of a pane).
+    pub selection: Option<Selection>,
+    /// Text to put on the clipboard; taken by the main loop.
+    clipboard: Option<String>,
     pub frame: usize,
     next_job: u64,
     pub editor_request: Option<EditorRequest>,
@@ -153,6 +157,34 @@ pub struct App {
 
 fn now_utc() -> chrono::DateTime<Utc> {
     Utc::now()
+}
+
+/// A mouse selection inside one pane, in that pane's screen cells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub pane: Owner,
+    /// The pane's PTY area on screen when the drag started.
+    pub area: Rect,
+    /// (row, col) where the drag started and where it is now.
+    pub anchor: (u16, u16),
+    pub head: (u16, u16),
+    /// False until the mouse moves: a plain click selects nothing.
+    pub dragged: bool,
+}
+
+impl Selection {
+    /// Start and end in reading order (row-major), inclusive.
+    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    /// Whether the cell is highlighted. Like a terminal, a selection runs
+    /// from the start cell to the end of its row, through whole rows, and
+    /// into the last row up to the end cell.
+    pub fn contains(&self, row: u16, col: u16) -> bool {
+        let (s, e) = self.ordered();
+        self.dragged && (row, col) >= s && (row, col) <= e
+    }
 }
 
 /// Rows of the new-thread dialog that Tab moves between.
@@ -224,6 +256,8 @@ impl App {
             size: (0, 0),
             layout: Layout::default(),
             dragging: false,
+            selection: None,
+            clipboard: None,
             frame: 0,
             next_job: 1,
             editor_request: None,
@@ -1492,9 +1526,25 @@ impl App {
                         self.close_thread();
                     } else {
                         self.set_focus(Focus::Thread);
+                        if let Some(id) = self.open_thread().map(str::to_string) {
+                            self.start_selection(Owner::Thread(id), self.layout.thread_pty, x, y);
+                        }
                     }
                 } else if inside(self.layout.main) {
                     self.set_focus(Focus::Main);
+                    self.start_selection(Owner::Main, self.layout.main_pty, x, y);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.selection.is_some() => {
+                if let Some(sel) = self.selection.as_mut() {
+                    let a = sel.area;
+                    let row = y.clamp(a.y, a.y + a.height.saturating_sub(1)) - a.y;
+                    let col = x.clamp(a.x, a.x + a.width.saturating_sub(1)) - a.x;
+                    if (row, col) != sel.head {
+                        sel.head = (row, col);
+                        sel.dragged = true;
+                        self.dirty = true;
+                    }
                 }
             }
             MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
@@ -1506,7 +1556,15 @@ impl App {
                     self.sync_sizes();
                 }
             }
-            MouseEventKind::Up(MouseButton::Left) => self.dragging = false,
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.dragging = false;
+                if let Some(sel) = self.selection.take() {
+                    self.dirty = true;
+                    if sel.dragged {
+                        self.copy_selection(&sel);
+                    }
+                }
+            }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = m.kind == MouseEventKind::ScrollUp;
                 let (pane, area) = if inside(self.layout.thread) {
@@ -1531,6 +1589,41 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn start_selection(&mut self, pane: Owner, area: Rect, x: u16, y: u16) {
+        let inside = x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
+        self.selection = inside.then(|| {
+            let at = (y - area.y, x - area.x);
+            Selection { pane, area, anchor: at, head: at, dragged: false }
+        });
+    }
+
+    /// The text a selection covers, as the pane shows it now (including any
+    /// scrollback the pane is scrolled to). Trailing spaces are trimmed.
+    pub fn selection_text(&self, sel: &Selection) -> Option<String> {
+        let pane = match &sel.pane {
+            Owner::Main => self.main.pane.as_ref(),
+            Owner::Thread(id) => self.threads.get(id).and_then(|s| s.pane.as_ref()),
+        }?;
+        let ((r1, c1), (r2, c2)) = sel.ordered();
+        let text = pane.parser().screen().contents_between(r1, c1, r2, c2 + 1);
+        let text = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+        let text = text.trim_end_matches('\n').to_string();
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    fn copy_selection(&mut self, sel: &Selection) {
+        if let Some(text) = self.selection_text(sel) {
+            let n = text.chars().count();
+            self.clipboard = Some(text);
+            self.set_status(format!("Copied {n} character{}", if n == 1 { "" } else { "s" }));
+        }
+    }
+
+    /// Text waiting to be copied to the clipboard (the main loop does the copy).
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
     }
 
     fn click_sidebar(&mut self, side: Rect, y: u16) {

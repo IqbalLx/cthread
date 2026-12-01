@@ -1,6 +1,7 @@
 //! cthread: Slack-style threads for Claude Code, as a terminal app.
 
 pub mod app;
+pub mod clipboard;
 pub mod config;
 pub mod git;
 pub mod hooks;

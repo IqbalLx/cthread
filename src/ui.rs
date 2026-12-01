@@ -1,6 +1,6 @@
 //! Rendering. Colors come from the terminal's 16-color palette.
 
-use crate::app::{App, Focus, Modal, NewThreadField, PullPhase};
+use crate::app::{App, Focus, Modal, NewThreadField, Owner, PullPhase, Selection};
 use crate::keymap::Action;
 use crate::pane::Pane;
 use crate::policy::{self, Status};
@@ -217,7 +217,7 @@ fn draw_main(f: &mut Frame, app: &App, r: Rect) {
     let inner = app.layout.main_pty;
     f.render_widget(block, r);
     if let Some(p) = &app.main.pane {
-        draw_pane(f.buffer_mut(), p, inner, app.main.placeholder);
+        draw_pane(f.buffer_mut(), p, inner, app.main.placeholder, selection_for(app, &Owner::Main));
     }
     if app.main_exited {
         let msg = " main exited — press Enter to restart ";
@@ -267,7 +267,7 @@ fn draw_thread(f: &mut Frame, app: &App, r: Rect) {
     put(f.buffer_mut(), inner.x, inner.y, &text::truncate(&sub, inner.width as usize), dim(), inner.width as usize);
     let pty = app.layout.thread_pty;
     match app.threads.get(id).and_then(|s| s.pane.as_ref().map(|p| (p, s.placeholder))) {
-        Some((p, ph)) => draw_pane(f.buffer_mut(), p, pty, ph),
+        Some((p, ph)) => draw_pane(f.buffer_mut(), p, pty, ph, selection_for(app, &Owner::Thread(id.to_string()))),
         None => center(f.buffer_mut(), pty, "◌ discarded — restoring…", dim()),
     }
 }
@@ -305,7 +305,12 @@ fn color(c: vt100::Color) -> Color {
 }
 
 /// Copy a vt100 screen into the buffer.
-pub fn draw_pane(buf: &mut Buffer, p: &Pane, area: Rect, placeholder: &str) {
+/// The in-progress mouse selection, if it belongs to this pane.
+fn selection_for<'a>(app: &'a App, owner: &Owner) -> Option<&'a Selection> {
+    app.selection.as_ref().filter(|s| &s.pane == owner && s.dragged)
+}
+
+pub fn draw_pane(buf: &mut Buffer, p: &Pane, area: Rect, placeholder: &str, sel: Option<&Selection>) {
     if !p.got_output() {
         center(buf, area, placeholder, dim());
         return;
@@ -338,7 +343,8 @@ pub fn draw_pane(buf: &mut Buffer, p: &Pane, area: Rect, placeholder: &str) {
             if cell.underline() {
                 m |= Modifier::UNDERLINED;
             }
-            if cell.inverse() {
+            // Selected cells are shown inverted (and inverted cells un-inverted).
+            if cell.inverse() != sel.is_some_and(|s| s.contains(row, col)) {
                 m |= Modifier::REVERSED;
             }
             style = style.add_modifier(m);

@@ -124,8 +124,19 @@ Both the prefix and every command key can be changed; see
 
 When the sidebar is focused, `j/k`, `Enter` and `Esc` move, open and leave, and
 the command keys for rename, archive, new thread, pull, delete and move work
-without the prefix. Mouse: click rows and panes, click `✕`
-to close, drag the divider, scroll to see history.
+without the prefix.
+
+Mouse: click rows and panes, click `✕` to close, drag the divider, scroll to see
+history. **Drag inside a pane to select text**; letting go copies it to the
+clipboard and the status line says `Copied N characters`. cthread copies with
+`pbcopy` on macOS (`wl-copy`, `xclip` or `xsel` on Linux) and also sends OSC 52,
+so copying works over SSH in terminals that allow it. To scroll back first, use
+the wheel, then drag.
+
+The terminal's own selection still works if you hold a modifier while dragging:
+**Option** in iTerm2 and Terminal.app, **Shift** in Ghostty, kitty, WezTerm and
+Alacritty. That selection spans the whole screen, borders and sidebar included.
+`ui.mouse = false` turns mouse capture off entirely.
 
 Below 120 columns cthread switches to **narrow mode**: one pane at a time and a
 3-column sidebar of glyphs (`^q b` expands it).

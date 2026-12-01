@@ -298,6 +298,13 @@ fn run(claude: Option<String>) -> Result<()> {
         if app.quit {
             break;
         }
+        if let Some(text) = app.take_clipboard() {
+            // Ask the terminal (works over SSH), and the OS clipboard command (works
+            // in terminals without OSC 52, like Terminal.app).
+            let _ = stdout().write_all(cthread::clipboard::osc52(&text).as_bytes());
+            let _ = stdout().flush();
+            std::thread::spawn(move || cthread::clipboard::copy_native(&text));
+        }
         if app.bell {
             app.bell = false;
             let _ = stdout().write_all(b"\x07");

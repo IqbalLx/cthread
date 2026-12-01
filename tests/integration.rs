@@ -685,3 +685,62 @@ fn threads_drop_background_tasks_and_can_be_read_only() {
     h.quit();
     drop(keep);
 }
+
+#[test]
+fn drag_to_copy_text() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut h = H::new(160, 40, cfg());
+    wait_ready(&mut h);
+    h.say("hello");
+    let a = h.app.layout.main_pty;
+    let mouse = |h: &mut H, kind: MouseEventKind, col: u16, row: u16| {
+        h.app.handle(AppEvent::Term(Event::Mouse(MouseEvent {
+            kind,
+            column: a.x + col,
+            row: a.y + row,
+            modifiers: KeyModifiers::NONE,
+        })));
+        h.step();
+    };
+    // fake-claude shows: row 0 banner, row 1 "> hello", row 2 "⏺ echo: hello"
+    mouse(&mut h, MouseEventKind::Down(MouseButton::Left), 2, 1);
+    mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), 5, 2);
+    mouse(&mut h, MouseEventKind::Drag(MouseButton::Left), 60, 2);
+    // the selection is highlighted while dragging
+    let cell = &h.term.backend().buffer()[(a.x + 4, a.y + 2)];
+    assert!(cell.modifier.contains(ratatui::style::Modifier::REVERSED), "{}", h.screen());
+    mouse(&mut h, MouseEventKind::Up(MouseButton::Left), 60, 2);
+    assert_eq!(h.app.take_clipboard().as_deref(), Some("hello\n⏺ echo: hello"));
+    assert!(h.app.selection.is_none());
+    h.wait_text("Copied 19 characters");
+
+    // a plain click copies nothing
+    mouse(&mut h, MouseEventKind::Down(MouseButton::Left), 2, 1);
+    mouse(&mut h, MouseEventKind::Up(MouseButton::Left), 2, 1);
+    assert_eq!(h.app.take_clipboard(), None);
+
+    // selecting in an open thread copies from the thread
+    h.new_thread("copy me");
+    h.say("thread text");
+    let t = h.app.layout.thread_pty;
+    let tm = |h: &mut H, kind: MouseEventKind, col: u16, row: u16| {
+        h.app.handle(AppEvent::Term(Event::Mouse(MouseEvent {
+            kind,
+            column: t.x + col,
+            row: t.y + row,
+            modifiers: KeyModifiers::NONE,
+        })));
+        h.step();
+    };
+    let row = (0..t.height)
+        .find(|r| {
+            let buf = h.term.backend().buffer();
+            (0..t.width).map(|c| buf[(t.x + c, t.y + r)].symbol().to_string()).collect::<String>().contains("echo: thread text")
+        })
+        .expect("thread echo row") ;
+    tm(&mut h, MouseEventKind::Down(MouseButton::Left), 0, row);
+    tm(&mut h, MouseEventKind::Drag(MouseButton::Left), t.width - 1, row);
+    tm(&mut h, MouseEventKind::Up(MouseButton::Left), t.width - 1, row);
+    assert_eq!(h.app.take_clipboard().as_deref(), Some("⏺ echo: thread text"));
+    h.quit();
+}
