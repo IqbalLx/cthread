@@ -57,6 +57,17 @@ pub struct ThreadRec {
     /// Prompts submitted in this thread since the fork (for "Nothing new").
     #[serde(default)]
     pub turns: u32,
+    /// The last thread message an inserted pull covered; the next pull
+    /// starts after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulled_through: Option<String>,
+    /// `turns` at the last inserted pull (fallback without transcripts).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pulled_turns: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl ThreadRec {
@@ -328,6 +339,8 @@ mod tests {
             archived: false,
             read_only: false,
             turns: 0,
+            pulled_through: None,
+            pulled_turns: 0,
         }
     }
 

@@ -111,9 +111,28 @@ fn load(path: &Path) -> Vec<(String, String)> {
 fn append(sid: &str, kind: &str, text: &str) {
     let p = transcript(sid);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap();
-    let line = json!({"type": kind, "sessionId": sid, "message": {"role": kind, "content": text}});
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap();
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let parent = std::fs::read_to_string(&p)
+        .unwrap_or_default()
+        .lines()
+        .last()
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())
+        .and_then(|v| v["uuid"].as_str().map(str::to_string));
+    let line = json!({"type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": sid, "message": {"role": kind, "content": text}});
     writeln!(f, "{line}").unwrap();
+}
+
+fn copy_fork(src: &str, sid: &str) {
+    let Some(from) = find(src) else { return };
+    let p = transcript(sid);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap();
+    for l in std::fs::read_to_string(from).unwrap_or_default().lines() {
+        let Ok(mut v) = serde_json::from_str::<Value>(l) else { continue };
+        v["sessionId"] = json!(sid);
+        writeln!(f, "{v}").unwrap();
+    }
 }
 
 struct Hooks {
@@ -192,9 +211,8 @@ fn main() {
             let sid = a.session_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let hist = find(src).map(|p| load(&p)).unwrap_or_default();
             if !a.print {
-                for (k, t) in &hist {
-                    append(&sid, k, t);
-                }
+                // Like the real binary: a fork keeps the message UUIDs.
+                copy_fork(src, &sid);
             }
             (sid, "fork", hist)
         }
@@ -216,6 +234,7 @@ fn main() {
         }
         let last = history.iter().rev().find(|(k, _)| k == "user").map(|(_, t)| t.clone()).unwrap_or_default();
         println!("- {} messages; last: {last}", history.len());
+        println!("prompt: {}", a.prompt.as_deref().unwrap_or(""));
         return;
     }
 

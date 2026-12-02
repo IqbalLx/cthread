@@ -12,6 +12,7 @@ use crate::policy::{self, Activity, Candidate, Status};
 use crate::state::{GenChange, Store, ThreadRec, WorktreeRec};
 use crate::summarizer::{self, SummaryRequest, SummaryResult};
 use crate::textarea::TextArea;
+use crate::transcript;
 use crate::{git, text};
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -79,6 +80,20 @@ impl Default for Session {
     }
 }
 
+/// What a pull covers, worked out when it starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullInfo {
+    pub thread: String,
+    pub title: String,
+    /// The filled summary prompt, kept for regenerating.
+    pub prompt: String,
+    /// The thread's last message now; recorded when the pull is inserted.
+    pub through: Option<String>,
+    /// The thread's `turns` now; recorded when the pull is inserted.
+    pub turns: u32,
+    pub last_answer: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PullPhase {
     Loading,
@@ -98,7 +113,16 @@ pub enum Modal {
         hint: Option<String>,
     },
     Rename { id: String, input: TextArea, hint: Option<String> },
-    Pull { thread: String, title: String, job: u64, cancel: Arc<AtomicBool>, phase: PullPhase, text: TextArea, editing: bool },
+    Pull {
+        info: PullInfo,
+        job: u64,
+        cancel: Arc<AtomicBool>,
+        phase: PullPhase,
+        text: TextArea,
+        editing: bool,
+        /// Showing the thread's last answer as is, not a summary.
+        verbatim: bool,
+    },
     Archived { selected: usize },
     ConfirmDelete { id: String },
     DeleteWorktree { id: String, confirm_dirty: bool },
@@ -622,7 +646,7 @@ impl App {
     }
 
     fn on_summary(&mut self, r: SummaryResult) {
-        if let Some(Modal::Pull { job, phase, text, .. }) = &mut self.modal
+        if let Some(Modal::Pull { job, phase, text, verbatim: false, .. }) = &mut self.modal
             && *job == r.job {
                 match r.result {
                     Ok(s) => {
@@ -1142,6 +1166,8 @@ impl App {
             archived: false,
             read_only,
             turns: 0,
+            pulled_through: None,
+            pulled_turns: 0,
         };
         let pty = self.compute_thread_pty();
         let mut args = vec!["--resume".into(), main_id, "--fork-session".into(), "--session-id".into(), sid];
@@ -1230,36 +1256,77 @@ impl App {
         }
     }
 
-    /// FR-40, FR-42: start a pull for the open (or selected) thread.
+    /// FR-40, FR-42: start a pull for the open (or selected) thread. The
+    /// summary covers only what main lacks: messages after the fork point,
+    /// or after the last inserted pull.
     pub fn cmd_pull(&mut self) {
         let Some(id) = self.target_thread() else {
             self.set_status("Open or select a thread to pull");
             return;
         };
         let Some(t) = self.store.state.thread(&id).cloned() else { return };
-        if t.turns == 0 {
-            self.set_status("Nothing new in this thread");
-            return;
-        }
         let Some(sid) = t.resume_id().map(str::to_string) else {
             self.set_status("Thread has no session yet");
             return;
         };
+        let Some(info) = self.pull_info(&t, &sid) else {
+            let since = if t.pulled_through.is_some() || t.pulled_turns > 0 { " since the last pull" } else { "" };
+            self.set_status(format!("Nothing new in this thread{since}"));
+            return;
+        };
         let job = self.next_job;
         self.next_job += 1;
-        let cancel = self.start_summary(job, sid, t.cwd.clone());
+        let cancel = self.start_summary(job, sid, t.cwd.clone(), info.prompt.clone());
         self.modal = Some(Modal::Pull {
-            thread: id,
-            title: t.title.clone(),
+            info,
             job,
             cancel,
             phase: PullPhase::Loading,
             text: TextArea::multi(""),
             editing: false,
+            verbatim: false,
         });
     }
 
-    fn start_summary(&self, job: u64, session_id: String, cwd: PathBuf) -> Arc<AtomicBool> {
+    /// Work out what a pull of `t` covers. None when there's nothing new.
+    fn pull_info(&self, t: &ThreadRec, sid: &str) -> Option<PullInfo> {
+        let thread_file = [Some(paths::transcript_path(&t.cwd, sid)), paths::find_transcript(sid)]
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file());
+        let chain = thread_file.and_then(|p| transcript::read_chain(&p)).filter(|c| !c.is_empty());
+        let new_turns = t.turns.saturating_sub(t.pulled_turns);
+        let (start, through, last_answer) = match chain {
+            Some(chain) => {
+                let mut main_ids = std::collections::HashSet::new();
+                if let Some(main_id) = self.store.state.active_main.as_deref() {
+                    let candidates = [
+                        self.main_transcript.clone(),
+                        Some(paths::transcript_path(&self.paths.project_dir, main_id)),
+                        paths::find_transcript(main_id),
+                    ];
+                    for p in candidates.into_iter().flatten() {
+                        main_ids.extend(transcript::uuids(&p));
+                    }
+                }
+                let d = transcript::delta(&chain, &main_ids, t.pulled_through.as_deref(), new_turns);
+                (d.start?, d.through, d.last_answer)
+            }
+            // No transcript to read: count prompts instead.
+            None if new_turns > 0 => (transcript::Start::LastPrompts(new_turns), None, None),
+            None => return None,
+        };
+        Some(PullInfo {
+            thread: t.id.clone(),
+            title: t.title.clone(),
+            prompt: transcript::fill_prompt(&self.cfg.pull.prompt, &start),
+            through,
+            turns: t.turns,
+            last_answer,
+        })
+    }
+
+    fn start_summary(&self, job: u64, session_id: String, cwd: PathBuf, prompt: String) -> Arc<AtomicBool> {
         let n = self.notify.clone();
         summarizer::start(
             SummaryRequest {
@@ -1267,7 +1334,7 @@ impl App {
                 command: self.cfg.claude.pull_argv(),
                 session_id,
                 cwd,
-                prompt: self.cfg.pull.prompt.clone(),
+                prompt,
                 timeout: Duration::from_secs(self.cfg.pull.timeout_seconds),
             },
             Arc::new(move |r| n(AppEvent::Summary(r))),
@@ -1275,19 +1342,32 @@ impl App {
     }
 
     fn regenerate(&mut self) {
-        let Some(Modal::Pull { thread, .. }) = &self.modal else { return };
-        let Some(t) = self.store.state.thread(thread).cloned() else { return };
+        let Some(Modal::Pull { info, .. }) = &self.modal else { return };
+        let prompt = info.prompt.clone();
+        let Some(t) = self.store.state.thread(&info.thread).cloned() else { return };
         let Some(sid) = t.resume_id().map(str::to_string) else { return };
         let job = self.next_job;
         self.next_job += 1;
-        let new_cancel = self.start_summary(job, sid, t.cwd);
-        if let Some(Modal::Pull { job: j, cancel, phase, text, editing, .. }) = &mut self.modal {
+        let new_cancel = self.start_summary(job, sid, t.cwd, prompt);
+        if let Some(Modal::Pull { job: j, cancel, phase, text, editing, verbatim, .. }) = &mut self.modal {
             cancel.store(true, Ordering::Relaxed);
             *cancel = new_cancel;
             *j = job;
             *phase = PullPhase::Loading;
             text.set("");
             *editing = false;
+            *verbatim = false;
+        }
+    }
+
+    /// Remember what an inserted pull covered, so the next one starts after it.
+    fn record_pull(&mut self, info: &PullInfo) {
+        if let Some(t) = self.store.state.thread_mut(&info.thread) {
+            if info.through.is_some() {
+                t.pulled_through = info.through.clone();
+            }
+            t.pulled_turns = info.turns;
+            self.store.mark_dirty();
         }
     }
 
@@ -1468,35 +1548,48 @@ impl App {
                     Some(Modal::DeleteWorktree { id, confirm_dirty })
                 }
             }
-            Modal::Pull { thread, title, job, cancel, phase, mut text, editing } => {
+            Modal::Pull { info, job, cancel, mut phase, mut text, editing, mut verbatim } => {
                 if editing {
                     if esc {
-                        Some(Modal::Pull { thread, title, job, cancel, phase, text, editing: false })
+                        Some(Modal::Pull { info, job, cancel, phase, text, editing: false, verbatim })
                     } else {
                         text.handle(&k);
-                        Some(Modal::Pull { thread, title, job, cancel, phase, text, editing })
+                        Some(Modal::Pull { info, job, cancel, phase, text, editing, verbatim })
                     }
                 } else if esc {
                     cancel.store(true, Ordering::Relaxed);
                     None
                 } else if ch('r') && phase != PullPhase::Loading {
-                    self.modal = Some(Modal::Pull { thread, title, job, cancel, phase, text, editing });
+                    self.modal = Some(Modal::Pull { info, job, cancel, phase, text, editing, verbatim });
                     self.regenerate();
                     return;
+                } else if ch('v') && !verbatim {
+                    match &info.last_answer {
+                        Some(a) => {
+                            // Stop the summary; `r` starts a new one.
+                            cancel.store(true, Ordering::Relaxed);
+                            text.set(a);
+                            phase = PullPhase::Ready;
+                            verbatim = true;
+                        }
+                        None => self.set_status("The thread has no new answer yet"),
+                    }
+                    Some(Modal::Pull { info, job, cancel, phase, text, editing, verbatim })
                 } else if phase == PullPhase::Ready && k.code == KeyCode::Enter {
-                    if self.insert_pull(&title, &text.text) {
+                    if self.insert_pull(&info.title, &text.text) {
+                        self.record_pull(&info);
                         self.focus_main();
                         None
                     } else {
-                        Some(Modal::Pull { thread, title, job, cancel, phase, text, editing })
+                        Some(Modal::Pull { info, job, cancel, phase, text, editing, verbatim })
                     }
                 } else if phase == PullPhase::Ready && ch('e') {
-                    Some(Modal::Pull { thread, title, job, cancel, phase, text, editing: true })
+                    Some(Modal::Pull { info, job, cancel, phase, text, editing: true, verbatim })
                 } else if phase == PullPhase::Ready && ch('E') {
                     self.editor_request = Some(EditorRequest { text: text.text.clone() });
-                    Some(Modal::Pull { thread, title, job, cancel, phase, text, editing })
+                    Some(Modal::Pull { info, job, cancel, phase, text, editing, verbatim })
                 } else {
-                    Some(Modal::Pull { thread, title, job, cancel, phase, text, editing })
+                    Some(Modal::Pull { info, job, cancel, phase, text, editing, verbatim })
                 }
             }
         };

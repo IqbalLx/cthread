@@ -1,7 +1,7 @@
 //! Rendered-screen snapshots (insta) of the layouts and modals. No sessions
 //! are spawned; panes are empty so the chrome is deterministic.
 
-use cthread::app::{App, AppOptions, Focus, Modal, NewThreadField, PullPhase};
+use cthread::app::{App, AppOptions, Focus, Modal, NewThreadField, PullInfo, PullPhase};
 use cthread::config::Config;
 use cthread::paths::ProjectPaths;
 use cthread::state::{State, Store, ThreadRec, WorktreeRec};
@@ -25,6 +25,8 @@ fn rec(id: &str, title: &str) -> ThreadRec {
         archived: false,
         read_only: false,
         turns: 2,
+        pulled_through: None,
+        pulled_turns: 0,
     }
 }
 
@@ -150,8 +152,15 @@ fn pull_modal() {
     let mut a = app(&tmp);
     a.store.state.active_mut().unwrap().open_thread = Some("t1".into());
     a.modal = Some(Modal::Pull {
-        thread: "t1".into(),
-        title: "stripe vs paddle pricing".into(),
+        info: PullInfo {
+            thread: "t1".into(),
+            title: "stripe vs paddle pricing".into(),
+            prompt: String::new(),
+            through: None,
+            turns: 1,
+            last_answer: Some("Paddle.".into()),
+        },
+        verbatim: false,
         job: 1,
         cancel: Arc::new(AtomicBool::new(false)),
         phase: PullPhase::Ready,

@@ -14,6 +14,7 @@ pub mod paths;
 pub mod policy;
 pub mod state;
 pub mod summarizer;
+pub mod transcript;
 pub mod text;
 pub mod textarea;
 pub mod ui;

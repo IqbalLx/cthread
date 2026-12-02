@@ -531,12 +531,14 @@ fn draw_modal(f: &mut Frame, app: &App, area: Rect) -> Option<Position> {
             f.render_widget(Paragraph::new(lines), inner);
             Some(Position { x: inner.x + 10 + cur as u16, y: inner.y })
         }
-        Modal::Pull { title, phase, text: ta, editing, .. } => {
-            let w = 76.min(area.width.saturating_sub(4));
+        Modal::Pull { info, phase, text: ta, editing, verbatim, .. } => {
+            let title = &info.title;
+            let w = 84.min(area.width.saturating_sub(4));
             let h = (area.height * 2 / 3).max(10);
             let r = centered(area, w, h);
             f.render_widget(Clear, r);
-            let b = modal_block(format!("Pull \"{}\" into main", text::truncate(title, (w as usize).saturating_sub(20))));
+            let t = text::truncate(title, (w as usize).saturating_sub(30));
+            let b = modal_block(if *verbatim { format!("Pull \"{t}\" into main: last answer") } else { format!("Pull \"{t}\" into main") });
             let inner = b.inner(r);
             f.render_widget(b, r);
             let body = Rect { height: inner.height.saturating_sub(2), ..inner };
@@ -546,7 +548,12 @@ fn draw_modal(f: &mut Frame, app: &App, area: Rect) -> Option<Position> {
                 PullPhase::Loading => {
                     let s = format!("{} Summarizing…", policy::SPINNER[app.frame % 4]);
                     f.render_widget(Paragraph::new(Line::styled(s, Style::default().fg(ACCENT))), body);
-                    f.render_widget(Paragraph::new(key_hint(&[("Esc", "cancel")])), foot);
+                    let mut keys = vec![];
+                    if info.last_answer.is_some() {
+                        keys.push(("v", "use last answer instead"));
+                    }
+                    keys.push(("Esc", "cancel"));
+                    f.render_widget(Paragraph::new(key_hint(&keys)), foot);
                 }
                 PullPhase::Failed(e) => {
                     f.render_widget(
@@ -554,7 +561,12 @@ fn draw_modal(f: &mut Frame, app: &App, area: Rect) -> Option<Position> {
                             .wrap(Wrap { trim: false }),
                         body,
                     );
-                    f.render_widget(Paragraph::new(key_hint(&[("r", "retry"), ("Esc", "cancel")])), foot);
+                    let mut keys = vec![("r", "retry")];
+                    if info.last_answer.is_some() {
+                        keys.push(("v", "last answer"));
+                    }
+                    keys.push(("Esc", "cancel"));
+                    f.render_widget(Paragraph::new(key_hint(&keys)), foot);
                 }
                 PullPhase::Ready => {
                     let (row, col) = ta.cursor_rowcol();
@@ -571,10 +583,17 @@ fn draw_modal(f: &mut Frame, app: &App, area: Rect) -> Option<Position> {
                             cursor = Some(Position { x: body.x + col as u16, y });
                         }
                     } else {
-                        f.render_widget(
-                            Paragraph::new(key_hint(&[("Enter", "insert into main"), ("e", "edit"), ("E", "$EDITOR"), ("r", "regenerate"), ("Esc", "cancel")])),
-                            foot,
-                        );
+                        let mut keys = vec![("Enter", "insert"), ("e", "edit"), ("E", "$EDITOR")];
+                        if *verbatim {
+                            keys.push(("r", "summarize"));
+                        } else {
+                            keys.push(("r", "regenerate"));
+                            if info.last_answer.is_some() {
+                                keys.push(("v", "last answer"));
+                            }
+                        }
+                        keys.push(("Esc", "cancel"));
+                        f.render_widget(Paragraph::new(key_hint(&keys)), foot);
                     }
                 }
             }

@@ -114,7 +114,7 @@ fn real_claude_end_to_end() {
     // Pull into main
     e.keys(&[0x1d]);
     e.keys(b"p");
-    e.wait("pull summary ready", 150, |s| s.contains("Enter insert into main"));
+    e.wait("pull summary ready", 150, |s| s.contains("Enter insert"));
     e.keys(b"\r");
     e.wait("context in main input", 20, |s| s.contains("Context from thread") || s.contains("Pasted text"));
 

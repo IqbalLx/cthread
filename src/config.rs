@@ -163,11 +163,17 @@ impl Default for Worktree {
         Self { root: "..".into(), branch_prefix: "cthread/".into() }
     }
 }
+/// `{start}` names where the part main lacks begins, e.g. `the user message
+/// that begins "…"`.
+pub const DEFAULT_PULL_PROMPT: &str = "The reader already knows everything in this conversation before {start}. \
+Summarize only what happened from there on: conclusions, decisions, changed files and open questions, \
+in under 200 words, as bullets. Use the earlier messages only as context.";
+
 impl Default for Pull {
     fn default() -> Self {
         Self {
             timeout_seconds: 120,
-            prompt: "Summarize the conclusions, decisions, changed files and open questions of this conversation in under 200 words, as bullets.".into(),
+            prompt: DEFAULT_PULL_PROMPT.into(),
         }
     }
 }

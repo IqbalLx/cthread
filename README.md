@@ -81,9 +81,13 @@ cargo install --path .
 - Every thread runs **without background tasks, subagents or Monitor**. That
   keeps a side conversation from starting long-running work of its own. Main
   keeps all of its tools.
-- **`Ctrl-Q p`** summarizes the open thread in a throwaway fork and shows the
-  summary. You can edit it (`e` in the app, `E` in `$EDITOR`), regenerate it (`r`),
-  or press `Enter` to paste it into main's input. cthread never presses Enter for you.
+- **`Ctrl-Q p`** summarizes what the open thread has that main doesn't: the
+  messages after the fork point, or after your last pull of that thread. The
+  summarizer still sees the whole thread, so the summary has full context but
+  doesn't repeat what main already knows. You can edit it (`e` in the app, `E`
+  in `$EDITOR`), regenerate it (`r`), use the thread's last answer as is
+  instead (`v`), or press `Enter` to paste it into main's input. cthread never
+  presses Enter for you.
 - Sidebar glyphs: `◐` working · `●` unread · `!` needs you (a permission
   prompt) · `◌` discarded (unloaded) · `⎇` worktree.
 - Idle threads are unloaded after 10 minutes, or when more than 5 are live,
@@ -170,8 +174,12 @@ extra_args = []           # e.g. ["--model", "opus"]
 
 [pull]
 timeout_seconds = 120
-prompt = "Summarize the conclusions, decisions, changed files and open questions of this conversation in under 200 words, as bullets."
+# {start} becomes where the new part begins, e.g. the user message that begins "…".
+prompt = "The reader already knows everything in this conversation before {start}. Summarize only what happened from there on: conclusions, decisions, changed files and open questions, in under 200 words, as bullets. Use the earlier messages only as context."
 ```
+
+A custom `prompt` without `{start}` gets a lead-in sentence that names where
+the new part begins.
 
 ### Using a custom Claude Code command
 
@@ -268,6 +276,11 @@ with luvus's text selection, set `ui.mouse = false`.
   own Claude settings are not modified.
 - Pull runs `claude -p --resume <thread> --fork-session --no-session-persistence`,
   so the thread is not modified and no extra session is saved.
+- A fork keeps the message IDs it inherited, so cthread finds the new part by
+  comparing the thread's transcript with main's. After an inserted pull it
+  remembers the thread's last message, and the next pull starts after it. If
+  a transcript can't be read, it counts the prompts sent in the thread
+  instead.
 
 Details about Claude Code internals that cthread depends on are recorded in
 [docs/spikes.md](docs/spikes.md).

@@ -338,6 +338,9 @@ fn pull_inserts_without_sending() {
     assert!(matches!(h.app.modal, Some(Modal::Pull { .. })));
     h.wait("summary", |h| matches!(h.app.modal, Some(Modal::Pull { phase: PullPhase::Ready, .. })));
     assert!(h.screen().contains("last: paddle is merchant of record"));
+    // The summary prompt pointed at the first message main lacks.
+    let out = pull_text(&h);
+    assert!(out.contains("before the user message that begins \"paddle is merchant of record\""), "{out}");
     // edit in-app, then insert
     h.ch('e');
     h.typ(" (edited)");
@@ -352,7 +355,36 @@ fn pull_inserts_without_sending() {
     assert!(!h.screen().contains("echo: [Context"));
     let main_text = std::fs::read_to_string(paths::transcript_path(&h.project, &h.main_id())).unwrap();
     assert!(!main_text.contains("Context from thread"));
+
+    // Pulling again with nothing new since the inserted pull.
+    h.cmd('p');
+    assert!(h.app.modal.is_none());
+    assert!(h.screen().contains("Nothing new in this thread since the last pull"), "{}", h.screen());
+
+    // A new question in the thread: the next pull starts there, and `v`
+    // takes its last answer as is.
+    h.cmd('l');
+    h.say("which one is cheaper");
+    h.cmd('p');
+    h.wait("summary", |h| matches!(h.app.modal, Some(Modal::Pull { phase: PullPhase::Ready, .. })));
+    let out = pull_text(&h);
+    assert!(out.contains("begins \"which one is cheaper\""), "{out}");
+    h.ch('v');
+    assert!(matches!(&h.app.modal, Some(Modal::Pull { verbatim: true, text, .. }) if text.text == "echo: which one is cheaper"));
+    h.wait_text("last answer");
+    h.enter();
+    assert!(h.app.modal.is_none());
+    h.wait_text("echo: which one is cheaper");
     h.quit();
+}
+
+/// The text of the open pull dialog: fake-claude's `-p` output, which
+/// echoes the prompt it was given.
+fn pull_text(h: &H) -> String {
+    match &h.app.modal {
+        Some(Modal::Pull { text, .. }) => text.text.clone(),
+        _ => String::new(),
+    }
 }
 
 #[test]

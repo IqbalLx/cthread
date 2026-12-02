@@ -124,3 +124,13 @@ doing on a machine with luvus. The default prefix (`Ctrl-Q`) avoids luvus's
 - Docs: tool limits (`--tools`, `--allowedTools`, `--disallowedTools`) are not
   restored on `--resume`, so they must be passed on every start. Background Bash
   and Monitor tasks are not restored on resume either.
+
+## S8: fork transcripts keep message IDs
+
+`claude -p --resume A --fork-session --session-id B` (Claude Code 2.1.332):
+B's transcript repeats A's messages with the **same** `uuid` and
+`parentUuid`, and only `sessionId` changes; B's new messages get new UUIDs.
+So the first message on a thread's branch whose UUID main doesn't have is
+where the thread's new part begins (`transcript::delta`). Rewound messages
+stay in the file, so cthread follows `parentUuid` from the last message
+(and `logicalParentUuid` across a compaction boundary).
